@@ -12,6 +12,38 @@
   };
   const httpUrl = (v) => (/^https?:\/\//i.test(String(v || '')) ? String(v) : '');
   let feed = [];
+  let shared = [];
+  let base = ''; // 中转服务网址，写在 config.json 里
+  const PASS = 'bento-pass';
+  const password = () => { try { return localStorage.getItem(PASS) || ''; } catch { return ''; } };
+
+  async function loadShared() {
+    try {
+      const c = await (await fetch(`config.json?t=${Date.now()}`, { cache: 'no-store' })).json();
+      base = httpUrl(String(c.api || '').trim()).replace(/\/+$/, '');
+    } catch { base = ''; }
+    if (!base) return;
+    try {
+      const res = await fetch(`${base}/shops`, { cache: 'no-store', signal: AbortSignal.timeout(8000) });
+      if (res.ok) shared = ((await res.json()).items || []).map((i) => ({ tags_zh: [], moods: [], ...i, shared: true, status: '没去过' }));
+    } catch { /* 连不上时沿用上次内容 */ }
+  }
+
+  // 需要密码的请求。输入过一次正确密码后记在本机
+  async function remote(path, method, body, typed) {
+    if (!base) throw new Error('还没有连接中转服务');
+    const pass = typed || password();
+    if (!pass) throw new Error('请先填写密码');
+    let res;
+    try {
+      res = await fetch(base + path, { method, headers: { 'Content-Type': 'application/json', 'X-Password': encodeURIComponent(pass) }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(120000) });
+    } catch { throw new Error('连不上中转服务，请检查网络和 config.json 里的网址'); }
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 401) { try { localStorage.removeItem(PASS); } catch { /* 忽略 */ } }
+    else { try { localStorage.setItem(PASS, pass); } catch { /* 忽略 */ } }
+    if (!res.ok) throw new Error(data.error || `中转服务返回 ${res.status}`);
+    return data;
+  }
 
   async function loadFeed() {
     try {
@@ -24,9 +56,10 @@
   function items() {
     const s = load();
     const today = R.toISO(R.tokyoToday());
-    const ids = new Set(feed.map((i) => i.id));
+    const all = shared.concat(feed.filter((i) => !shared.some((x) => x.id === i.id)));
+    const ids = new Set(all.map((i) => i.id));
     const own = Object.values(s.saved).filter((i) => !ids.has(i.id));
-    return own.concat(feed.filter((i) => !s.hidden.includes(i.id)).map((i) => s.saved[i.id] || i))
+    return own.concat(all.filter((i) => !s.hidden.includes(i.id)).map((i) => s.saved[i.id] || i))
       .map((i) => ({ ...i, source_url: httpUrl(i.source_url), is_new: String(i.created_at || '').startsWith(today) }));
   }
 
@@ -43,8 +76,8 @@
   window.localApi = async function (url, opts = {}) {
     const method = opts.method || 'GET';
     const [path, query] = url.split('?');
-    if (path === '/api/config') return { ai: false, search: false };
-    if (path === '/api/items' && method === 'GET') { await loadFeed(); return items(); }
+    if (path === '/api/config') { await loadShared(); return { ai: false, search: false, remote: Boolean(base), hasPassword: Boolean(password()) }; }
+    if (path === '/api/items' && method === 'GET') { await Promise.all([loadFeed(), loadShared()]); return items(); }
     if (path === '/api/locate') {
       const name = new URLSearchParams(query).get('q').replace(/(駅|站)$/, '');
       try {
@@ -67,6 +100,18 @@
         notice: '',
       };
     }
+    if (path === '/api/identify') return remote('/identify', 'POST', { text: opts.json.text }, opts.json.password);
+    if (path === '/api/share') {
+      const { item, on, password: typed } = opts.json;
+      if (on) await remote('/shops', 'POST', item, typed);
+      else await remote(`/shops/${encodeURIComponent(item.id)}`, 'DELETE', null, typed);
+      shared = shared.filter((x) => x.id !== item.id);
+      if (on) shared.unshift({ ...item, shared: true });
+      const st = load();
+      st.saved[item.id] = { ...item, shared: on };
+      persist(st);
+      return { ok: true };
+    }
     const s = load();
     const id = decodeURIComponent(path.split('/')[3] || '');
     if (method === 'POST') {
@@ -76,6 +121,11 @@
     const old = items().find((i) => i.id === id);
     if (!old) throw new Error('条目不存在');
     if (method === 'DELETE') {
+      // 自己公开过的店，删除时一并从公开列表撤下
+      if (old.shared && password()) {
+        await remote(`/shops/${encodeURIComponent(id)}`, 'DELETE');
+        shared = shared.filter((x) => x.id !== id);
+      }
       delete s.saved[id];
       if (!s.hidden.includes(id)) s.hidden.push(id);
       persist(s); return null;

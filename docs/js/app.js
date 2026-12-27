@@ -588,10 +588,44 @@ function showForm(existing) {
 
   const shared = h('textarea', { rows: 3, placeholder: '粘贴 Google 地图链接，或店名＋链接' });
   const hint = h('p', { class: 'muted small', role: 'status' });
+  const pass = h('input', { type: 'password', autocomplete: 'current-password' });
+  const passBox = h('label', { class: 'field' }, '密码（只需填一次，朋友不用填）', pass);
+  passBox.hidden = !config.remote || config.hasPassword;
+  const share = h('input', { type: 'checkbox' });
+  share.checked = Boolean(existing && existing.shared);
+  const aiFill = async () => {
+    quickBtn.disabled = true; quickBtn.textContent = 'AI 查找中，最长约一分钟…';
+    try {
+      const out = await api('/api/identify', { method: 'POST', json: { text: shared.value.trim(), password: pass.value.trim() } });
+      config.hasPassword = true; passBox.hidden = true;
+      const text = (v) => (typeof v === 'string' ? v : '');
+      el.name_ja.value = text(out.name_ja);
+      el.area_ja.value = text(out.area_ja);
+      if (R.CATEGORIES.includes(out.category)) el.category.value = out.category;
+      el.desc_zh.value = [out.cuisine && `【主打】${out.cuisine}`, text(out.desc_zh), out.address && `地址：${out.address}`].filter(Boolean).join('\n').slice(0, 600);
+      el.hours.value = text(out.hours);
+      el.closed_day.value = text(out.closed_day);
+      el.cost.value = Number.isFinite(out.cost) ? out.cost : '';
+      el.tags_zh.value = Array.isArray(out.tags_zh) ? out.tags_zh.join('、') : '';
+      if (['indoor', 'outdoor', 'both'].includes(out.indoor_outdoor)) el.indoor_outdoor.value = out.indoor_outdoor;
+      if (out.source_url) el.source_url.value = out.source_url;
+      coords = Number.isFinite(out.lat) && Number.isFinite(out.lon) ? { lat: out.lat, lon: out.lon } : null;
+      const min = coords ? R.estimateMinutes(R.STATIONS['横滨'], coords) : null;
+      el.travel_time_band.value = min == null ? 'any' : min <= 30 ? '30m' : min <= 60 ? '1h' : 'any';
+      more.parentElement.open = true;
+      hint.textContent = '填好了。AI 查的内容可能过时，核对后保存。';
+    } catch (e) {
+      hint.textContent = e.message;
+      if (e.message === '密码不对' || e.message === '请先填写密码') { config.hasPassword = false; passBox.hidden = false; }
+    }
+    quickBtn.disabled = false; quickBtn.textContent = '一键识别';
+  };
   const quickBtn = h('button', { type: 'button', class: 'btn primary', onclick: async () => {
     error.textContent = ''; hint.textContent = '';
     const got = readShared(shared.value.trim());
     if (!shared.value.trim()) { hint.textContent = '请先粘贴链接或店名'; return; }
+    if (got.source_url) el.source_url.value = got.source_url;
+    if (config.remote) return aiFill();
     coords = got.lat != null ? { lat: got.lat, lon: got.lon } : null;
     if (got.source_url) el.source_url.value = got.source_url;
     if (!got.name_ja) { hint.textContent = '这种短链接里读不出店名。请在下面填一下店名，链接已经记下了。'; el.name_ja.focus(); return; }
@@ -607,7 +641,7 @@ function showForm(existing) {
     }
     hint.textContent = `识别到：${got.name_ja}（${got.category}）${el.area_ja.value ? ` · ${el.area_ja.value}` : ''}。分类是按名字猜的，不对就改一下。`;
   } }, '一键识别');
-  const quick = h('div', { class: 'sheet', style: 'padding:0' }, h('label', { class: 'field' }, '一键识别', shared), quickBtn, hint);
+  const quick = h('div', { class: 'sheet', style: 'padding:0' }, h('label', { class: 'field' }, '一键识别', shared), passBox, quickBtn, hint);
 
   const saveBtn = h('button', { type: 'submit', class: 'btn primary grow' }, existing ? '保存修改' : '确认保存');
   const form = h('form', { class: 'sheet', style: 'padding:0', novalidate: true, onsubmit: async (ev) => {
@@ -625,13 +659,25 @@ function showForm(existing) {
       const saved = existing
         ? await update(existing.id, body)
         : await api('/api/items', { method: 'POST', json: body });
-      if (!existing) await refresh();
+      let shareError = '';
+      if (config.remote && share.checked !== Boolean(existing && existing.shared) || (share.checked && existing)) {
+        try {
+          await api('/api/share', { method: 'POST', json: { item: saved, on: share.checked, password: pass.value.trim() } });
+        } catch (e) {
+          shareError = e.message;
+          if (e.message === '密码不对') config.hasPassword = false;
+        }
+      }
+      await refresh();
       if (saved.status === '去过' && (!existing || existing.status !== '去过')) showReview(saved.id);
       else if (existing) showDetail(saved.id);
       else closeModal();
-      toast('已保存');
+      toast(shareError ? `已保存在本机，但公开设置没成功：${shareError}` : '已保存');
     } catch (e) { error.textContent = e.message; saveBtn.disabled = false; }
-  } }, fieldsBox, error, h('div', { class: 'actions' },
+  } }, fieldsBox,
+    config.remote && h('label', { class: 'check' }, share, '公开给朋友'),
+    existing && config.remote && !config.hasPassword && passBox,
+    error, h('div', { class: 'actions' },
     h('button', { type: 'button', class: 'btn', onclick: () => (existing ? showDetail(existing.id) : closeModal()) }, '取消'), saveBtn));
 
   openModal(existing ? '编辑灵感' : '投喂灵感',
