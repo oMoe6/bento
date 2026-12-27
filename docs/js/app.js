@@ -452,8 +452,46 @@ function detectSource(url) {
   return '';
 }
 
+/* 一键识别：从粘贴的地图链接或分享文字里取店名和位置，全部在浏览器里完成 */
+const GUESS = [
+  ['甜品·咖啡', /カフェ|喫茶|珈琲|コーヒー|coffee|cafe|café|咖啡|ケーキ|スイーツ|パティスリー|甘味|ジェラート|ベーカリー|パン屋|甜品/i],
+  ['美食', /ラーメン|らーめん|麺|鮨|寿司|すし|焼肉|焼鳥|焼き鳥|居酒屋|食堂|レストラン|ダイニング|そば|蕎麦|うどん|カレー|天ぷら|とんかつ|餃子|ビストロ|餐厅|拉面|料理|亭$/i],
+  ['自然风景', /公園|庭園|海岸|ビーチ|山$|渓|滝|湖|植物園|牧場|花畑|岬|温泉郷/],
+  ['人文风景', /美術館|博物館|神社|大社|神宮|寺$|院$|城$|城跡|記念館|ギャラリー|文学館|教会/],
+  ['逛街·好物', /ストア|ショップ|書店|本屋|商店街|モール|百貨店|マーケット|雑貨|アウトレット|ロフト|ハンズ|store|shop/i],
+];
+
+function readShared(text) {
+  const out = {};
+  const url = (text.match(/https?:\/\/[^\s，。！）】"'<>]+/) || [])[0] || '';
+  if (url) out.source_url = url;
+  const decode = (v) => { try { return decodeURIComponent(v.replace(/\+/g, ' ')); } catch { return ''; } };
+  const place = url.match(/\/maps\/place\/([^/@?]+)/) || url.match(/[?&](?:q|query)=([^&#]+)/);
+  if (place) {
+    const name = decode(place[1]);
+    if (!/^-?[\d.]+,\s*-?[\d.]+$/.test(name)) out.name_ja = name;
+  }
+  const point = url.match(/!3d(-?[\d.]+)!4d(-?[\d.]+)/) || url.match(/@(-?[\d.]+),(-?[\d.]+)/);
+  if (point) { out.lat = Number(point[1]); out.lon = Number(point[2]); }
+  // 链接以外的文字：第一行当店名，像地址的那行当区域
+  const lines = text.replace(/https?:\/\/\S+/g, '').split('\n').map((l) => l.trim()).filter(Boolean);
+  if (!out.name_ja && lines[0]) out.name_ja = lines[0].slice(0, 100);
+  const address = lines.slice(1).find((l) => /[都道府県市区町村]|駅/.test(l));
+  if (address) out.area_ja = address.replace(/^〒?\s*\d{3}-?\d{4}\s*/, '').slice(0, 100);
+  if (out.name_ja) out.category = (GUESS.find(([, re]) => re.test(out.name_ja)) || ['体验·其他'])[0];
+  return out;
+}
+
+async function nearestStation(lat, lon) {
+  try {
+    const res = await fetch(`https://express.heartrails.com/api/json?method=getStations&x=${lon}&y=${lat}`, { signal: AbortSignal.timeout(5000) });
+    const s = (await res.json()).response.station[0];
+    return `${s.prefecture} ${s.name}駅`;
+  } catch { return ''; }
+}
+
 function showForm(existing) {
-  const cur = existing || { category: R.CATEGORIES[0], source: '其他', indoor_outdoor: 'both', travel_time_band: '30m', status: '没去过', moods: [], tags_zh: [] };
+  const cur = existing || { category: R.CATEGORIES[0], source: '其他', indoor_outdoor: 'both', travel_time_band: 'any', status: '没去过', moods: [], tags_zh: [] };
   const el = {};
   const field = (key, label, attrs = {}) => h('label', { class: 'field' }, label, (el[key] = h('input', { ...attrs, value: cur[key] ?? '' })));
   const select = (key, label, opts) => h('label', { class: 'field' }, label,
@@ -476,13 +514,18 @@ function showForm(existing) {
   const fieldsBox = h('div', { class: 'sheet', style: 'padding:0' });
   const selects = [];
   const sel = (key, label, opts) => { const node = select(key, label, opts); selects.push(key); return node; };
+  const more = h('div', { class: 'sheet', style: 'padding:0;margin-top:12px' });
   fieldsBox.append(
-    field('name_ja', '日文店名 / 地名（必填）', { maxlength: 100, lang: 'ja' }),
+    field('name_ja', '店名 / 地名（必填）', { maxlength: 100, lang: 'ja' }),
+    sel('category', '分类', same(R.CATEGORIES)),
+    h('details', { open: Boolean(existing) }, h('summary', { class: 'btn' }, '更多选项（可以不填）'), more),
+  );
+  more.append(
     field('area_ja', '日文区域 / 车站', { maxlength: 100, lang: 'ja' }),
     h('label', { class: 'field' }, '简介', desc),
     field('hours', '营业时间', { placeholder: '11:00-21:30' }),
     h('div', { class: 'grid2' },
-      sel('category', '分类', same(R.CATEGORIES)), sel('indoor_outdoor', '室内 / 室外', Object.entries(R.IO_LABEL)),
+      sel('indoor_outdoor', '室内 / 室外', Object.entries(R.IO_LABEL)),
       field('closed_day', '定休日', { placeholder: '水曜 / 周一 / 不定休' }), sel('travel_time_band', '横滨出发', bands),
       sel('travel_hodogaya', '保土ヶ谷/天王町出发', [...unknown, ...bands]), field('cost', '人均花费（日元，0=免费）', { type: 'number', min: 0, inputmode: 'numeric' }),
       sel('duration', '时长', [...unknown, ...Object.entries(R.DURATION_LABEL)]), 
@@ -543,11 +586,34 @@ function showForm(existing) {
     parseBtn.disabled = false; parseBtn.textContent = 'AI 智能解析';
   } }, 'AI 智能解析');
 
+  const shared = h('textarea', { rows: 3, placeholder: '粘贴 Google 地图链接，或店名＋链接' });
+  const hint = h('p', { class: 'muted small', role: 'status' });
+  const quickBtn = h('button', { type: 'button', class: 'btn primary', onclick: async () => {
+    error.textContent = ''; hint.textContent = '';
+    const got = readShared(shared.value.trim());
+    if (!shared.value.trim()) { hint.textContent = '请先粘贴链接或店名'; return; }
+    coords = got.lat != null ? { lat: got.lat, lon: got.lon } : null;
+    if (got.source_url) el.source_url.value = got.source_url;
+    if (!got.name_ja) { hint.textContent = '这种短链接里读不出店名。请在下面填一下店名，链接已经记下了。'; el.name_ja.focus(); return; }
+    el.name_ja.value = got.name_ja;
+    el.category.value = got.category;
+    el.area_ja.value = got.area_ja || '';
+    if (coords) {
+      const min = R.estimateMinutes(R.STATIONS['横滨'], coords);
+      el.travel_time_band.value = min <= 30 ? '30m' : min <= 60 ? '1h' : 'any';
+      quickBtn.disabled = true;
+      if (!el.area_ja.value) el.area_ja.value = await nearestStation(coords.lat, coords.lon);
+      quickBtn.disabled = false;
+    }
+    hint.textContent = `识别到：${got.name_ja}（${got.category}）${el.area_ja.value ? ` · ${el.area_ja.value}` : ''}。分类是按名字猜的，不对就改一下。`;
+  } }, '一键识别');
+  const quick = h('div', { class: 'sheet', style: 'padding:0' }, h('label', { class: 'field' }, '一键识别', shared), quickBtn, hint);
+
   const saveBtn = h('button', { type: 'submit', class: 'btn primary grow' }, existing ? '保存修改' : '确认保存');
   const form = h('form', { class: 'sheet', style: 'padding:0', novalidate: true, onsubmit: async (ev) => {
     ev.preventDefault();
     error.textContent = '';
-    if (!el.name_ja.value.trim()) { error.textContent = '请填写日文店名/地名'; el.name_ja.focus(); return; }
+    if (!el.name_ja.value.trim()) { error.textContent = '请填写店名/地名'; el.name_ja.focus(); return; }
     saveBtn.disabled = true;
     try {
       const body = Object.fromEntries(Object.entries(el).map(([k, node]) => [k, node.value.trim()]));
@@ -569,6 +635,7 @@ function showForm(existing) {
     h('button', { type: 'button', class: 'btn', onclick: () => (existing ? showDetail(existing.id) : closeModal()) }, '取消'), saveBtn));
 
   openModal(existing ? '编辑灵感' : '投喂灵感',
+    !existing && quick,
     !existing && config.ai && h('label', { class: 'field' }, '原始文案', raw),
     !existing && config.ai && parseBtn,
     !existing && config.ai && h('p', { class: 'muted small' }, config.ai ? '会按店名联网查简介和营业时间；不会打开你贴的链接。' : '未配置 AI Key，直接在下面手动填写即可。'),
