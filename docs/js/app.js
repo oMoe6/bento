@@ -605,15 +605,23 @@ function showForm(existing) {
       el.desc_zh.value = [out.cuisine && `【主打】${out.cuisine}`, text(out.desc_zh), out.address && `地址：${out.address}`].filter(Boolean).join('\n').slice(0, 600);
       el.hours.value = text(out.hours);
       el.closed_day.value = text(out.closed_day);
-      el.cost.value = Number.isFinite(out.cost) ? out.cost : '';
+      const num = (v) => (v === null || v === '' || v === undefined || !Number.isFinite(Number(v)) || Number(v) < 0 ? null : Math.round(Number(v)));
+      el.cost.value = num(out.cost) ?? '';
+      if (R.DURATION_LABEL[out.duration]) el.duration.value = out.duration;
+      moods.clear(); (Array.isArray(out.moods) ? out.moods : []).filter((m) => R.MOODS.includes(m)).forEach((m) => moods.add(m)); drawMoods();
       el.tags_zh.value = Array.isArray(out.tags_zh) ? out.tags_zh.join('、') : '';
       if (['indoor', 'outdoor', 'both'].includes(out.indoor_outdoor)) el.indoor_outdoor.value = out.indoor_outdoor;
       if (out.source_url) el.source_url.value = out.source_url;
       coords = Number.isFinite(out.lat) && Number.isFinite(out.lon) ? { lat: out.lat, lon: out.lon } : null;
-      const min = coords ? R.estimateMinutes(R.STATIONS['横滨'], coords) : null;
-      el.travel_time_band.value = min == null ? 'any' : min <= 30 ? '30m' : min <= 60 ? '1h' : 'any';
+      // 优先用 AI 估的电车时间，没有就按直线距离粗算
+      const band = (m) => (m <= 30 ? '30m' : m <= 60 ? '1h' : 'any');
+      const yokohama = num(out.minutes_yokohama) ?? (coords ? R.estimateMinutes(R.STATIONS['横滨'], coords) : null);
+      const hodogaya = num(out.minutes_hodogaya);
+      el.travel_time_band.value = yokohama == null ? 'any' : band(yokohama);
+      el.travel_hodogaya.value = hodogaya == null ? '' : band(hodogaya);
       more.parentElement.open = true;
-      hint.textContent = '填好了。AI 查的内容可能过时，核对后保存。';
+      const times = [yokohama != null && `横滨约 ${yokohama} 分钟`, hodogaya != null && `保土ヶ谷约 ${hodogaya} 分钟`].filter(Boolean).join('，');
+      hint.textContent = `填好了。${times ? `${times}。` : ''}路程和花费是 AI 估算的，营业时间可能过时，核对后保存。`;
     } catch (e) {
       hint.textContent = e.message;
       if (e.message === '密码不对' || e.message === '请先填写密码') { config.hasPassword = false; passBox.hidden = false; }
