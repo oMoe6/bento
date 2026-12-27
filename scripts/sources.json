@@ -1,0 +1,10 @@
+{
+  "说明": "想加订阅源就照样子添一行。RSSHub 的路由写成 \"rsshub:/路由\"，程序会自动启动 RSSHub",
+  "feeds": [
+    { "name": "PR TIMES 新品与活动", "url": "https://prtimes.jp/index.rdf", "keywords": "開催|期間限定|新発売|オープン|イベント|展覧|フェス|マルシェ", "max": 40 },
+    { "name": "东京中城 活动", "url": "https://www.tokyo-midtown.com/jp/event/index.xml", "max": 15 },
+    { "name": "东京中城 设计与艺术", "url": "https://www.tokyo-midtown.com/jp/design-art/info/index.xml", "max": 10 },
+    { "name": "日比谷中城 活动", "url": "https://www.hibiya.tokyo-midtown.com/jp/event/index.xml", "max": 15 },
+    { "name": "新横滨 本地新闻", "url": "https://shin-yoko.net/feed/", "max": 10 }
+  ]
+}
